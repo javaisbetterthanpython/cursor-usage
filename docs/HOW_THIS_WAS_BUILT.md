@@ -89,6 +89,8 @@ All on `https://cursor.com`, cookie `WorkosCursorSessionToken=<sub>::<jwt>`:
 | POST | `/api/dashboard/get-aggregated-usage-events` | per-model totals: `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `totalCents` |
 | POST | `/api/dashboard/get-filtered-usage-events` | per-event log + `totalUsageEventsCount` (paginate with `page`/`pageSize`) |
 | POST | `/api/dashboard/get-hard-limit` | `{"noUsageBasedAllowed":true}` ⇒ overage off ⇒ everything is included |
+| POST | `/api/dashboard/get-current-period-usage` | current-cycle limits: `autoPercentUsed`, `apiPercentUsed`, included spend (`planUsage`) |
+| GET  | `/api/usage-summary` | fallback cycle limits (older shape via `individualUsage.plan`) |
 
 POST body shape:
 ```json

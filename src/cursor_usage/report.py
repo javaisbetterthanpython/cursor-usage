@@ -132,3 +132,129 @@ def write_csv(events, path):
 
 def to_iso(ms):
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+
+
+# --- cycle limits (from get-current-period-usage / usage-summary) --------
+def _optional_f(d, k):
+    if k not in d:
+        return None
+    try:
+        v = d[k]
+        if v is None:
+            return None
+        return float(v or 0)
+    except (TypeError, ValueError):
+        return None
+
+
+def _optional_i(d, k):
+    if k not in d:
+        return None
+    try:
+        v = d[k]
+        if v is None:
+            return None
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_reset_date(payload):
+    raw = payload.get("billingCycleEnd")
+    if raw is None:
+        return None
+    try:
+        s = str(raw).strip()
+        if s.isdigit():
+            ms = int(s)
+            return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime(
+                "%Y-%m-%d")
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).strftime(
+            "%Y-%m-%d")
+    except (TypeError, ValueError, OSError):
+        return None
+
+
+def _limit_bar(pct, width=30):
+    filled = int(round(pct / 100.0 * width))
+    filled = max(0, min(width, filled))
+    return "#" * filled + "." * (width - filled)
+
+
+def _limit_bucket_line(label, pct):
+    if pct is None:
+        return None
+    bar = _limit_bar(pct)
+    left = max(0.0, 100.0 - pct)
+    return "%-16s[%s] %6.1f%% used, %6.1f%% left" % (label, bar, pct, left)
+
+
+def render_limits(payload):
+    """Render cycle-limit % bars and included-usage dollars, or None."""
+    if not payload or not isinstance(payload, dict):
+        return None
+
+    plan = (payload.get("planUsage")
+            or (payload.get("individualUsage") or {}).get("plan")
+            or {})
+
+    enabled = payload.get("enabled", plan.get("enabled", True))
+    if not enabled:
+        return None
+
+    is_unlimited = bool(payload.get("isUnlimited"))
+
+    auto_pct = _optional_f(plan, "autoPercentUsed")
+    api_pct = _optional_f(plan, "apiPercentUsed")
+
+    used = None
+    if "totalSpend" in plan:
+        used = _optional_i(plan, "totalSpend")
+    if used is None and "used" in plan:
+        used = _optional_i(plan, "used")
+
+    limit = _optional_i(plan, "limit") if "limit" in plan else None
+
+    remaining = None
+    if "remaining" in plan:
+        remaining = _optional_i(plan, "remaining")
+    if remaining is None and limit is not None and used is not None:
+        remaining = max(0, limit - used)
+
+    money_line = None
+    if limit is not None and limit > 0 and used is not None and remaining is not None:
+        money_line = "%-16s%s of %s used  (%s left)" % (
+            "Included usage", _money(used), _money(limit), _money(remaining))
+
+    if (not is_unlimited and auto_pct is None and api_pct is None
+            and not money_line):
+        return None
+
+    reset = _parse_reset_date(payload)
+
+    out = ["=" * 78]
+    header = "CURSOR CYCLE LIMITS"
+    if reset:
+        header += "  |  resets %s" % reset
+    out.append(header)
+    out.append("=" * 78)
+
+    if is_unlimited:
+        out.append("Plan reports unlimited usage for this cycle.")
+        if money_line:
+            out.append(money_line)
+        return "\n".join(out)
+
+    for label, pct in [("Composer / Auto", auto_pct),
+                       ("Other models", api_pct)]:
+        line = _limit_bucket_line(label, pct)
+        if line:
+            out.append(line)
+
+    if money_line:
+        out.append(money_line)
+
+    if len(out) <= 3:
+        return None
+
+    return "\n".join(out)

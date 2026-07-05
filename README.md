@@ -38,12 +38,22 @@ claude-4.6-opus-high                    233.71       786,434   1,059,451
 gemini-3.5-flash                         45.77    16,097,065   1,075,904
 gpt-5.4-high                             43.65     4,069,043   1,041,967
 ...
+
+==============================================================================
+CURSOR CYCLE LIMITS  |  resets 2026-07-04
+==============================================================================
+Composer / Auto [###########...................]   36.7% used,   63.3% left
+Other models    [####..........................]   12.4% used,   87.6% left
+Included usage  $146.80 of $400.00 used  ($253.20 left)
 ```
 
 ## ✨ Features
 
 - **One command, real numbers** — per-model tokens and compute value for the
   current billing month.
+- **📊 Cycle limits** — the default summary also shows % used / % left before
+  hitting your plan's rate limit, split into **Composer / Auto** (composer-2.5,
+  composer-2.5-fast, Auto) vs **Other models**.
 - **📅 Per-day breakdown** — `--by-day` shows how much you burned each day.
 - **🧾 CSV export** — `--csv` dumps every usage event (timestamp, model, tokens,
   cost) for your own spreadsheets and charts.
@@ -72,6 +82,7 @@ That's it — if you're signed in to Cursor on this machine, it just works.
 | `cursor-usage --month 2026-05` | Window: a specific month |
 | `cursor-usage --start 2026-06-01 --end 2026-06-07` | Window: an explicit range |
 | `cursor-usage --json` | Raw aggregated JSON (for scripting) |
+| `cursor-usage --limits-json` | Raw cycle-limits JSON (for scripting) |
 | `cursor-usage -v` | Also print which session source was used |
 
 Flags combine — e.g. `cursor-usage --by-day --csv june.csv --month 2026-06`.

@@ -5,6 +5,8 @@ Endpoints used (all on ``https://cursor.com``):
   GET  /api/usage?user=<id>                          -> legacy counter + startOfMonth
   POST /api/dashboard/get-aggregated-usage-events    -> per-model tokens + cents
   POST /api/dashboard/get-filtered-usage-events       -> per-event log (paginated)
+  POST /api/dashboard/get-current-period-usage        -> cycle limits (primary)
+  GET  /api/usage-summary                             -> cycle limits (fallback)
 
 State-changing POSTs require an ``Origin: https://cursor.com`` header (CSRF guard).
 Auth is the ``WorkosCursorSessionToken`` cookie, value ``<sub>::<jwt>`` (the ``::``
@@ -72,6 +74,12 @@ class CursorClient:
             {"teamId": 0, "startDate": str(start_ms), "endDate": str(end_ms),
              "userId": user_id, "page": page, "pageSize": page_size},
         )
+
+    def current_period_usage(self):
+        return self._request("/api/dashboard/get-current-period-usage", "POST", {})
+
+    def usage_summary(self):
+        return self._request("/api/usage-summary")
 
     def all_events(self, user_id, start_ms, end_ms, page_size=1000, progress=None):
         """Fetch every usage event in the window by paginating.

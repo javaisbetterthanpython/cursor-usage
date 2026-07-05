@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from . import __version__
 from .api import CursorAPIError, CursorClient
 from .auth import SessionNotFound, resolve_cookie_value
-from .report import render_by_day, render_summary, write_csv
+from .report import render_by_day, render_limits, render_summary, write_csv
 
 
 def _ms(dt):
@@ -41,6 +41,21 @@ def _resolve_window(args, client, user_id):
     return _ms(start), _ms(end), start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")
 
 
+def _fetch_limits(client):
+    """Return cycle-limits payload; primary endpoint first, then fallback."""
+    last_err = None
+    for fn in (client.current_period_usage, client.usage_summary):
+        try:
+            payload = fn()
+            if isinstance(payload, dict):
+                return payload
+        except (CursorAPIError, OSError, ValueError) as exc:
+            last_err = exc
+    if last_err is not None:
+        raise last_err
+    return None
+
+
 def _progress(fetched, total):
     if total:
         sys.stderr.write("\r[events] %d/%d" % (fetched, total))
@@ -61,6 +76,8 @@ def build_parser():
                    help="write the per-event log to FILE as CSV")
     p.add_argument("--json", action="store_true",
                    help="print the raw aggregated-usage JSON and exit")
+    p.add_argument("--limits-json", action="store_true",
+                   help="print the raw cycle-limits JSON and exit")
     g = p.add_argument_group("time window (default: current billing month)")
     g.add_argument("--start", metavar="YYYY-MM-DD", help="window start (inclusive)")
     g.add_argument("--end", metavar="YYYY-MM-DD", help="window end (inclusive)")
@@ -92,6 +109,21 @@ def main(argv=None):
                   "Re-authenticate: cursor-agent login", file=sys.stderr)
             return 2
 
+        if args.limits_json:
+            # No time window needed; the endpoints always report the current cycle.
+            try:
+                payload = _fetch_limits(client)
+                if payload is None:
+                    print("Cycle-limits endpoints returned no usable data.",
+                          file=sys.stderr)
+                    return 1
+                print(json.dumps(payload, indent=2))
+            except (CursorAPIError, OSError, ValueError) as exc:
+                print("Cycle-limits endpoints returned no usable JSON: %s" % exc,
+                      file=sys.stderr)
+                return 1
+            return 0
+
         start_ms, end_ms, start_label, end_label = _resolve_window(args, client, user_id)
         meta = {"email": email, "start": start_label, "end": end_label}
 
@@ -101,6 +133,15 @@ def main(argv=None):
 
         # The aggregated endpoint powers the summary (one cheap call).
         print(render_summary(client.aggregated_usage(user_id, start_ms, end_ms), meta))
+
+        try:
+            section = render_limits(_fetch_limits(client))
+            if section:
+                print()
+                print(section)
+        except (CursorAPIError, OSError, ValueError) as exc:
+            if args.verbose:
+                print("[limits] unavailable: %s" % exc, file=sys.stderr)
 
         # Per-event data powers --by-day and --csv; fetch it once if needed.
         if args.by_day or args.csv:
