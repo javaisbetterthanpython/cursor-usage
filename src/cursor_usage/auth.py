@@ -29,6 +29,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 KEYCHAIN_SERVICE = "cursor-access-token"
@@ -78,15 +79,29 @@ def _from_macos_keychain():
         return None
 
 
+KEYRING_TIMEOUT = 5.0  # seconds
+
+
 def _from_keyring():
     try:
         import keyring  # optional dependency
     except Exception:
         return None
-    try:
-        return keyring.get_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
-    except Exception:
-        return None
+    # A locked Linux Secret Service keyring blocks forever on an unlock prompt
+    # nobody answers (SSH, cron, a desktop nobody is watching). Ask from a
+    # daemon thread and give up after KEYRING_TIMEOUT so the state DB is tried.
+    result = []
+
+    def lookup():
+        try:
+            result.append(keyring.get_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT))
+        except Exception:
+            result.append(None)
+
+    worker = threading.Thread(target=lookup, daemon=True)
+    worker.start()
+    worker.join(KEYRING_TIMEOUT)
+    return result[0] if result else None
 
 
 def _state_db_candidates():

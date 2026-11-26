@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cursor-usage"
-version = "0.2.0"
+version = "0.2.1"
 description = "Cross-platform CLI to read your Cursor (cursor.com) usage, spend, and per-event logs."
 readme = "README.md"
 license = { text = "MIT" }

@@ -25,3 +25,28 @@ def test_jwt_claims_roundtrip():
 def test_jwt_claims_handles_garbage():
     assert _jwt_claims("not-a-jwt") == {}
     assert _jwt_claims("") == {}
+
+
+def test_keyring_that_hangs_is_skipped(monkeypatch):
+    import sys
+    import threading
+    import types
+
+    from cursor_usage import auth
+
+    never = threading.Event()
+    fake = types.SimpleNamespace(get_password=lambda *a: never.wait())
+    monkeypatch.setitem(sys.modules, "keyring", fake)
+    monkeypatch.setattr(auth, "KEYRING_TIMEOUT", 0.1)
+    assert auth._from_keyring() is None
+
+
+def test_keyring_answer_is_returned(monkeypatch):
+    import sys
+    import types
+
+    from cursor_usage import auth
+
+    fake = types.SimpleNamespace(get_password=lambda *a: "tok")
+    monkeypatch.setitem(sys.modules, "keyring", fake)
+    assert auth._from_keyring() == "tok"
