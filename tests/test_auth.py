@@ -25,6 +25,8 @@ def test_jwt_claims_roundtrip():
 def test_jwt_claims_handles_garbage():
     assert _jwt_claims("not-a-jwt") == {}
     assert _jwt_claims("") == {}
+    assert _jwt_claims(_make_jwt(["not a claims object"])) == {}
+    assert _cookie_id({"sub": 42}) is None
 
 
 def test_keyring_that_hangs_is_skipped(monkeypatch):

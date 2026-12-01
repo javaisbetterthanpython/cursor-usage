@@ -37,7 +37,7 @@ KEYCHAIN_ACCOUNT = "cursor-user"
 
 
 class SessionNotFound(RuntimeError):
-    """Raised when no Cursor session token can be located."""
+    """Raised when a usable Cursor session is missing."""
 
 
 def _jwt_claims(token):
@@ -45,7 +45,8 @@ def _jwt_claims(token):
     try:
         payload = token.split(".")[1]
         payload += "=" * (-len(payload) % 4)  # restore base64url padding
-        return json.loads(base64.urlsafe_b64decode(payload))
+        claims = json.loads(base64.urlsafe_b64decode(payload))
+        return claims if isinstance(claims, dict) else {}
     except Exception:
         return {}
 
@@ -59,7 +60,7 @@ def _cookie_id(claims):
     prefix before the last ``|``.
     """
     sub = claims.get("sub")
-    return sub.split("|")[-1] if sub else None
+    return sub.split("|")[-1] if isinstance(sub, str) else None
 
 
 def _from_env():
@@ -150,7 +151,7 @@ _LOCAL_SOURCES = (
 
 def _log(verbose, name):
     if verbose:
-        print("[auth] using session from %s" % name, file=sys.stderr)
+        print("credentials: " + name, file=sys.stderr)
 
 
 def resolve_cookie_value(verbose=False):
@@ -160,21 +161,23 @@ def resolve_cookie_value(verbose=False):
     ``api_key_token`` (which ``cursor-agent`` may store in the keychain) returns
     HTTP 204 and is skipped. Raises :class:`SessionNotFound` if none is found.
     """
-    # 1. Explicit override always wins (raw JWT, or full ``id::jwt`` cookie).
+    # 1. Try the explicit override first (raw JWT or full ``id::jwt`` cookie).
+    saw_api_key = False
     env = _from_env()
     if env:
         env = env.strip().replace("%3A%3A", "::")
         if "::" in env:
             _log(verbose, "$CURSOR_SESSION_TOKEN")
             return env
-        cid = _cookie_id(_jwt_claims(env))
-        if cid:
+        claims = _jwt_claims(env)
+        cid = _cookie_id(claims)
+        saw_api_key = claims.get("type") == "api_key_token"
+        if cid and not saw_api_key:
             _log(verbose, "$CURSOR_SESSION_TOKEN")
             return "%s::%s" % (cid, env)
 
     # 2. Local stores -- require a session token; skip api_key_token.
     tried = ["$CURSOR_SESSION_TOKEN"]
-    saw_api_key = False
     for name, source in _LOCAL_SOURCES:
         tried.append(name)
         token = source()
@@ -185,25 +188,17 @@ def resolve_cookie_value(verbose=False):
             _log(verbose, name)
             return token
         claims = _jwt_claims(token)
+        if claims.get("type") == "api_key_token":
+            saw_api_key = True
+            continue
         cid = _cookie_id(claims)
         if not cid:
-            continue
-        if claims.get("type") == "api_key_token":
-            saw_api_key = True  # valid token, but not a *web* session
             continue
         _log(verbose, name)
         return "%s::%s" % (cid, token)
 
-    hint = ""
-    if saw_api_key:
-        hint = ("\nNote: found an api_key_token (Agent API), but that does not "
-                "authenticate the\nusage dashboard. A *web session* is needed.")
+    hint = "; api_key_token is for the Agent API" if saw_api_key else ""
     raise SessionNotFound(
-        "Could not find a usable Cursor session token.\n"
-        "Tried: %s.%s\n\n"
-        "Fix one of:\n"
-        "  - Sign in via the Cursor app (this stores a web session), or\n"
-        "  - Set CURSOR_SESSION_TOKEN to your WorkosCursorSessionToken cookie\n"
-        "    (cursor.com -> DevTools -> Application -> Cookies)."
-        % (", ".join(tried), hint)
+        f"no Cursor session found (tried: {', '.join(tried)}){hint}; "
+        "sign in to the Cursor app or set CURSOR_SESSION_TOKEN"
     )

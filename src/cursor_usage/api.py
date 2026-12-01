@@ -13,6 +13,7 @@ Auth is the ``WorkosCursorSessionToken`` cookie, value ``<sub>::<jwt>`` (the ``:
 is sent URL-encoded as ``%3A%3A``).
 """
 
+import http.client
 import json
 import urllib.error
 import urllib.request
@@ -24,10 +25,16 @@ USER_AGENT = "cursor-usage/%s" % __version__
 
 
 class CursorAPIError(RuntimeError):
-    def __init__(self, status, body):
+    def __init__(self, status, url):
         self.status = status
-        self.body = body
-        super().__init__("HTTP %s: %s" % (status, body[:300]))
+        hint = "; sign in to Cursor again" if status in (401, 403) else ""
+        super().__init__(f"HTTP {status} from {url}{hint}")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # urllib otherwise forwards the Cookie header to redirect targets.
+        return None
 
 
 class CursorClient:
@@ -46,13 +53,22 @@ class CursorClient:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
             headers["Origin"] = BASE  # required: dashboard CSRF check
-        req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
+        url = BASE + path
+        endpoint = url.split("?", 1)[0]
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:
-                raw = resp.read().decode("utf-8", "ignore")
+            req = urllib.request.Request(url, data=data, headers=headers, method=method)
+            opener = urllib.request.build_opener(_NoRedirect())
+            with opener.open(req, timeout=self._timeout) as resp:
+                raw = resp.read()
+            return json.loads(raw) if raw else {}
         except urllib.error.HTTPError as exc:
-            raise CursorAPIError(exc.code, exc.read().decode("utf-8", "ignore"))
-        return json.loads(raw) if raw else {}
+            exc.close()
+            raise CursorAPIError(exc.code, endpoint) from None
+        except (OSError, http.client.HTTPException):
+            raise RuntimeError(f"could not reach {endpoint}") from None
+        except (ValueError, TypeError):
+            # An invalid header can appear verbatim in the library error.
+            raise RuntimeError(f"invalid request or JSON response from {endpoint}") from None
 
     # -- endpoints ---------------------------------------------------------
     def me(self):

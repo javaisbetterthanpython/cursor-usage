@@ -1,3 +1,5 @@
+"""Run cursor-usage with ``python -m cursor_usage``."""
+
 import sys
 
 from .cli import main

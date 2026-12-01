@@ -1,3 +1,3 @@
-"""cursor-usage: read your Cursor (cursor.com) usage, spend, and per-event logs."""
+"""cursor-usage: read your Cursor usage, spend and cycle limits."""
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"

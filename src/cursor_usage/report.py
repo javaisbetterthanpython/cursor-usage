@@ -1,6 +1,7 @@
 """Turn raw API payloads into summaries, day breakdowns and CSV rows."""
 
 import csv
+import math
 from collections import OrderedDict
 from datetime import datetime, timezone
 
@@ -136,14 +137,13 @@ def to_iso(ms):
 
 # --- cycle limits (from get-current-period-usage / usage-summary) --------
 def _optional_f(d, k):
-    if k not in d:
+    value = d.get(k)
+    if value is None:
         return None
     try:
-        v = d[k]
-        if v is None:
-            return None
-        return float(v or 0)
-    except (TypeError, ValueError):
+        pct = float(value)
+        return pct if math.isfinite(pct) else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -155,7 +155,7 @@ def _optional_i(d, k):
         if v is None:
             return None
         return int(v or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -171,7 +171,7 @@ def _parse_reset_date(payload):
                 "%Y-%m-%d")
         return datetime.fromisoformat(s.replace("Z", "+00:00")).strftime(
             "%Y-%m-%d")
-    except (TypeError, ValueError, OSError):
+    except (TypeError, ValueError, OSError, OverflowError):
         return None
 
 
@@ -189,23 +189,49 @@ def _limit_bucket_line(label, pct):
     return "%-16s[%s] %6.1f%% used, %6.1f%% left" % (label, bar, pct, left)
 
 
+def _limit_plan(payload):
+    if not isinstance(payload, dict) or not payload:
+        return None
+    individual = payload.get("individualUsage")
+    plan = payload.get("planUsage") or (
+        individual.get("plan") if isinstance(individual, dict) else None)
+    if not isinstance(plan, dict):
+        plan = {}
+    return plan if payload.get("enabled", plan.get("enabled", True)) else None
+
+
+def _limit_percentages(plan):
+    return _optional_f(plan, "autoPercentUsed"), _optional_f(plan, "apiPercentUsed")
+
+
+def warning_reached(payload, threshold):
+    """Return whether either reported cycle percentage is at or above threshold."""
+    plan = _limit_plan(payload)
+    return plan is not None and not payload.get("isUnlimited") and any(
+        pct is not None and pct >= threshold for pct in _limit_percentages(plan))
+
+
+def render_short(payload):
+    """Render available cycle percentages on one line, or None."""
+    plan = _limit_plan(payload)
+    if plan is None:
+        return None
+    if payload.get("isUnlimited"):
+        return "unlimited"
+    parts = [f"{label} {pct:.0f}%"
+             for label, pct in zip(("composer", "other"), _limit_percentages(plan))
+             if pct is not None]
+    return " · ".join(parts) if parts else None
+
+
 def render_limits(payload):
     """Render cycle-limit % bars and included-usage dollars, or None."""
-    if not payload or not isinstance(payload, dict):
-        return None
-
-    plan = (payload.get("planUsage")
-            or (payload.get("individualUsage") or {}).get("plan")
-            or {})
-
-    enabled = payload.get("enabled", plan.get("enabled", True))
-    if not enabled:
+    plan = _limit_plan(payload)
+    if plan is None:
         return None
 
     is_unlimited = bool(payload.get("isUnlimited"))
-
-    auto_pct = _optional_f(plan, "autoPercentUsed")
-    api_pct = _optional_f(plan, "apiPercentUsed")
+    auto_pct, api_pct = _limit_percentages(plan)
 
     used = None
     if "totalSpend" in plan:

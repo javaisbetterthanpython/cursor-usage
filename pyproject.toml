@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cursor-usage"
-version = "0.2.1"
-description = "Cross-platform CLI to read your Cursor (cursor.com) usage, spend, and per-event logs."
+version = "0.3.0"
+description = "CLI for Cursor usage, spend and cycle limits, with per-day breakdowns, CSV export and warning thresholds."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.8"
 authors = [{ name = "cursor-usage contributors" }]
-keywords = ["cursor", "usage", "spend", "cli", "ai", "tokens", "llm"]
+keywords = ["cursor", "usage", "spend", "cli", "ai", "tokens", "llm", "rate-limit", "subscription"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",

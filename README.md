@@ -1,7 +1,7 @@
 <h1 align="center">📊 cursor-usage</h1>
 
 <p align="center">
-  <b>See your <a href="https://cursor.com">Cursor</a> usage, spend, and per-event logs — right from your terminal.</b>
+  <b>Your Cursor usage, spend, and cycle limits — right from your terminal.</b>
 </p>
 
 <p align="center">
@@ -13,15 +13,71 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/javaisbetterthanpython/cursor-usage/main/docs/demo.gif" alt="cursor-usage demo — monthly summary and per-day breakdown" width="760">
+  <img src="https://raw.githubusercontent.com/javaisbetterthanpython/cursor-usage/main/docs/demo.gif" alt="cursor-usage demo" width="760">
 </p>
 
 ---
 
-Cursor shows your usage on its web dashboard, but there's no official way to get
-it from the command line. **`cursor-usage` gives you that** — a clean summary, a
-per-day breakdown, and a full per-event CSV export — using the session your
-Cursor app already has. No API key to manage, nothing to configure.
+Cursor shows your usage only on its web dashboard. **`cursor-usage` gives you
+usage, spend, and cycle limits from the shell** — for scripts, hooks, and AI agents
+deciding when to back off, plus per-day reports and CSV exports. It uses the Cursor
+session already on your machine.
+
+```text
+$ cursor-usage --format short
+composer 37% · other 12%
+```
+
+## ✨ Features
+
+- **📊 Usage and spend** — per-model tokens and compute value for the current billing month or a custom time window.
+- **📈 Cycle limits** — percentages used and remaining for Composer / Auto and Other models, plus included spend and the reset date when reported.
+- **🚦 Thresholds for scripts** — `--warn [N]` exits 1 when either cycle bucket reaches N%.
+- **📅 Per-day breakdown** — `--by-day` groups usage events by local calendar day.
+- **💾 CSV export** — `--csv` saves individual events with timestamps, models, tokens, and cost.
+- **🧾 Plain, JSON, or short** — readable reports, raw data, and a one-line status.
+- **🌍 Cross-platform** — macOS, Linux, and Windows; Python 3.8+.
+- **🔋 Zero dependencies** — pure Python standard library.
+- **🔒 Local & private** — reads your existing Cursor session and sends it only to Cursor.
+
+## 🚀 Quickstart
+
+```bash
+pip install cursor-usage
+cursor-usage
+```
+
+Sign in to the Cursor app on this machine first.
+
+## 🧑‍💻 Usage
+
+| Command | What it does |
+|---|---|
+| `cursor-usage` | Usage summary for the current billing month and cycle limits when available |
+| `cursor-usage --by-day` | Add a per-day breakdown in plain format |
+| `cursor-usage --csv FILE` | Export usage events in the selected window to CSV in plain format |
+| `cursor-usage --days N` | Show usage from the last N days |
+| `cursor-usage --month YYYY-MM` | Show usage from a specific UTC calendar month, up to the current time |
+| `cursor-usage --start YYYY-MM-DD` | Set the inclusive start date in UTC |
+| `cursor-usage --end YYYY-MM-DD` | Set the inclusive end date in UTC |
+| `cursor-usage --page-size N` | Set events per API page for `--by-day` and `--csv` (default 1000) |
+| `cursor-usage --warn [N]` | Exit 1 when either cycle bucket reaches N% (default 70) |
+| `cursor-usage --format {plain,json,short}` | Choose output format (default plain) |
+| `cursor-usage --json` | Print raw aggregated-usage JSON (alias for `--format json`) |
+| `cursor-usage --limits-json` | Print raw current cycle-limits JSON, overriding `--format` |
+| `cursor-usage -v`, `--verbose` | Log the credential source and optional limits failures to stderr |
+| `cursor-usage -V`, `--version` | Print the version |
+| `cursor-usage -h`, `--help` | Show help |
+
+Combine flags with a command such as `cursor-usage --by-day --csv june.csv --month 2026-06`.
+When both `--json` and `--format` appear, the last one wins. The usage start
+comes from `--start`, then `--days` (counting back from now), then `--month`,
+then the current billing month. `--end` overrides the end boundary. Short
+format and `--limits-json` use only the cycle-limits endpoints. Cycle limits
+and warnings always use the current billing cycle.
+
+<details>
+<summary><b>📊 Example: <code>cursor-usage</code></b></summary>
 
 ```text
 ==============================================================================
@@ -46,149 +102,130 @@ Composer / Auto [###########...................]   36.7% used,   63.3% left
 Other models    [####..........................]   12.4% used,   87.6% left
 Included usage  $146.80 of $400.00 used  ($253.20 left)
 ```
-
-## ✨ Features
-
-- **One command, real numbers** — per-model tokens and compute value for the
-  current billing month.
-- **📊 Cycle limits** — the default summary also shows % used / % left before
-  hitting your plan's rate limit, split into **Composer / Auto** (composer-2.5,
-  composer-2.5-fast, Auto) vs **Other models**.
-- **📅 Per-day breakdown** — `--by-day` shows how much you burned each day.
-- **🧾 CSV export** — `--csv` dumps every usage event (timestamp, model, tokens,
-  cost) for your own spreadsheets and charts.
-- **🌍 Cross-platform** — macOS, Linux, and Windows.
-- **🔋 Zero dependencies** — pure Python standard library.
-- **🔒 Local & private** — reads the session your Cursor app already stored;
-  talks only to `cursor.com`. No telemetry, no third parties.
-
-## 🚀 Quickstart
-
-```bash
-pip install cursor-usage      # or: pip install . from a clone
-cursor-usage                      # summary for the current billing month
-```
-
-That's it — if you're signed in to Cursor on this machine, it just works.
-
-## 🧑‍💻 Usage
-
-| Command | What it does |
-|---|---|
-| `cursor-usage` | Summary for the current billing month |
-| `cursor-usage --by-day` | Add a per-day breakdown |
-| `cursor-usage --csv usage.csv` | Export every usage event to CSV |
-| `cursor-usage --days 7` | Window: the last 7 days |
-| `cursor-usage --month 2026-05` | Window: a specific month |
-| `cursor-usage --start 2026-06-01 --end 2026-06-07` | Window: an explicit range |
-| `cursor-usage --json` | Raw aggregated JSON (for scripting) |
-| `cursor-usage --limits-json` | Raw cycle-limits JSON (for scripting) |
-| `cursor-usage -v` | Also print which session source was used |
-
-Flags combine — e.g. `cursor-usage --by-day --csv june.csv --month 2026-06`.
+</details>
 
 <details>
 <summary><b>📅 Example: <code>--by-day</code></b></summary>
 
 ```text
 ==============================================================================
-CURSOR USAGE BY DAY  |  you@example.com  |  2026-06-02 -> 2026-06-09
+CURSOR USAGE BY DAY  |  you@example.com  |  2026-06-04 -> 2026-06-09
 ==============================================================================
 date           events     $ value         in tok      out tok
 ------------------------------------------------------------------------------
 2026-06-04        433      324.46     38,602,275    6,080,617
 2026-06-05        368      252.58     40,616,543    6,469,309
 2026-06-06        416      121.06     29,686,247    4,497,010
+2026-06-07        444      177.71     17,128,795    1,942,132
 ------------------------------------------------------------------------------
-TOTAL           1,661      929.46    128,631,599   20,101,078
+TOTAL           1,661      875.81    126,033,860   18,989,068
 ```
 </details>
 
 <details>
-<summary><b>🧾 CSV columns</b></summary>
+<summary><b>💾 Example: <code>--csv usage.csv</code></b></summary>
 
-`datetime_local, timestamp_ms, date, model, kind, input_tokens, output_tokens,
-cache_read_tokens, cache_write_tokens, value_cents, charged_cents,
-requests_costs, is_headless, owning_user` — one row per usage event, sorted by
-time.
+The CSV has one row per usage event, sorted by timestamp.
+
+```text
+datetime_local,timestamp_ms,date,model,kind,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,value_cents,charged_cents,requests_costs,is_headless,owning_user
+```
 </details>
+
+## 🤖 Using it from scripts and agents
+
+```bash
+cursor-usage --warn 70 || echo "back off"
+cursor-usage --format short
+cursor-usage --json
+```
+
+The threshold check uses the reported percentages before rounding. An exact
+match triggers the warning. One reported percentage is enough to check the
+threshold. If both endpoints lack usable percentages, `--warn` reports an
+error unless the plan reports unlimited usage. Short format rounds to whole
+percentages and displays `unlimited` for an unlimited plan.
+
+The command exits **0** on success, **1** when the threshold is reached or an
+API or data error occurs, and **2** for invalid arguments, a missing session,
+or an identity response with no account ID. A threshold match leaves the
+requested output on stdout. Diagnostics go to stderr.
 
 ## 🤔 How it works
 
-A Cursor **API key** (`crsr_…`) can't read usage — that data lives behind your
-web **session**, the same one your browser/app uses on `cursor.com`. This tool
-finds that session locally and asks Cursor's dashboard API for your numbers.
+The CLI finds your local Cursor web session and asks Cursor's dashboard API for
+usage. The aggregated endpoint provides per-model totals. Cycle limits come
+from the current-period endpoint, with the usage-summary endpoint as a
+fallback. Per-day and CSV reports fetch the per-event log in pages.
 
-It looks for the session in this order (all **local-only**):
+The CLI looks for a session in this order.
 
-1. `CURSOR_SESSION_TOKEN` environment variable (manual override)
-2. macOS Keychain (written by the `cursor-agent` CLI)
-3. Your OS keyring, if the optional `keyring` package is installed
-4. The Cursor app's local state database (works on every OS)
+1. `CURSOR_SESSION_TOKEN` environment override.
+2. macOS Keychain.
+3. The OS keyring, if the optional `keyring` package is installed. The CLI
+   continues after five seconds if the keyring lookup is still waiting.
+4. The Cursor or Cursor Nightly app's SQLite state database.
 
-If it can't find one, sign in to the Cursor app and run it again.
-
-<details>
-<summary><b>🔍 Where exactly the session lives (per OS)</b></summary>
-
-The Cursor IDE stores the session token in a small SQLite file
-(`state.vscdb` → key `cursorAuth/accessToken`), in the same place on every OS:
-
-| OS | Path |
-|---|---|
-| macOS | `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb` |
-| Linux | `~/.config/Cursor/User/globalStorage/state.vscdb` |
-| Windows | `%APPDATA%\Cursor\User\globalStorage\state.vscdb` |
-
-Want the full reverse-engineering story (and a recipe to rebuild this tool)? See
-**[docs/HOW_THIS_WAS_BUILT.md](docs/HOW_THIS_WAS_BUILT.md)**.
-</details>
-
-### Manual override
-
-On any OS you can skip auto-detection entirely:
+If the CLI cannot find a session, sign in to the Cursor app or set
+`CURSOR_SESSION_TOKEN` in your shell. From the Cursor dashboard, open your
+browser's developer tools and look under Application or Storage for the
+`WorkosCursorSessionToken` cookie. The override accepts the full cookie value
+or the raw session JWT. In Bash, you can enter it without displaying it or
+adding it to shell history.
 
 ```bash
-# cursor.com → DevTools → Application → Cookies → copy WorkosCursorSessionToken
-export CURSOR_SESSION_TOKEN='user_…::eyJhbGci…'
+read -rs CURSOR_SESSION_TOKEN
+export CURSOR_SESSION_TOKEN
 cursor-usage
+unset CURSOR_SESSION_TOKEN
 ```
+
+For the protocol and a recipe to rebuild the tool, see
+**[docs/HOW_THIS_WAS_BUILT.md](docs/HOW_THIS_WAS_BUILT.md)**.
 
 ## 🔒 Privacy & security
 
-- The tool only **reads** your existing local session — it never writes,
-  refreshes, or sends it anywhere except `cursor.com`.
+- Reads your existing local session. Cursor handles session refresh and storage.
+- Sends the session cookie only to **`cursor.com`**. HTTP redirects are blocked.
+- Keeps the session out of output and errors, including with `-v`.
+- CSV exports contain your usage data. Git ignores `*.csv` in this repo.
 - **No telemetry. No third-party calls.**
-- CSV exports contain your own usage data; they're git-ignored by default so you
-  don't commit them by accident.
 
 ## ⚠️ Good to know
 
-- **`$ value` is compute consumed, not money owed.** On plans where usage-based
-  pricing is off, your bill is just the flat subscription — these figures show
-  the value of the compute included in your plan.
-- This uses Cursor's **internal, undocumented** dashboard API. It works great
-  today, but Cursor could change it at any time. If something breaks, please open
-  an issue.
-- If your session has expired, sign back in to Cursor and run the command again.
+- **`$ value` measures compute consumed.** With usage-based pricing off, the flat subscription covers those figures.
+- The dashboard API is **undocumented** and Cursor may change it.
+- Personal Cursor API keys authenticate the Agent API. Usage requires a Cursor web session.
+- If your session expires, sign back in to Cursor and run the command again.
 
 ## 🛠️ Install options
 
 ```bash
-pip install cursor-usage                 # from PyPI (once published)
-pip install .                                # from a local clone
-pip install "cursor-usage[keyring]"      # + OS-keyring lookup on Linux/Windows
+pip install cursor-usage            # from PyPI
+pipx install cursor-usage           # isolated command installation
+pip install .                       # from a local clone
+pip install "cursor-usage[keyring]" # optional OS keyring lookup
 ```
 
 Requires Python 3.8+.
 
 ## 🤝 Contributing
 
-Issues and PRs are welcome. Run the tests with:
+Issues and PRs are welcome. After installing the local project with `pip install -e .`,
+run the tests with:
 
 ```bash
 pip install pytest && pytest -q
 ```
+
+Tests use temporary files and mocked HTTP; they never contact the endpoint or
+read your real credentials.
+
+Regenerate the demo with `python3 docs/record_demo.py` after installing
+[agg](https://github.com/asciinema/agg/releases) and the DejaVu Sans Mono font.
+The recorder runs the CLI against illustrative responses with HTTP disabled.
+Set `CURSOR_USAGE_DEMO_FONT_DIR` if the font is outside agg's font search path.
+The README embeds the resulting `docs/demo.gif`.
 
 ## 📄 License
 
