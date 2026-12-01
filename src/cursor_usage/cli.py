@@ -6,8 +6,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 from . import __version__
-from .api import CursorClient
-from .auth import SessionNotFound, resolve_cookie_value
+from .auth import SessionNotFound, authenticate
 from .report import (render_by_day, render_limits, render_short, render_summary,
                      warning_reached, write_csv)
 
@@ -121,7 +120,7 @@ def build_parser():
     p.add_argument("--page-size", type=int, default=1000,
                    help="events per API page when paginating (default: 1000)")
     p.add_argument("-v", "--verbose", action="store_true",
-                   help="log the credential source to stderr")
+                   help="log the credential source, expiry, and rejections to stderr")
     p.add_argument("-V", "--version", action="version",
                    version="cursor-usage %s" % __version__)
     return p
@@ -130,7 +129,7 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
-        client = CursorClient(resolve_cookie_value(verbose=args.verbose))
+        client, me = authenticate(verbose=args.verbose)
         limits = None
         limit_error = None
         warn = args.warn is not None
@@ -141,10 +140,7 @@ def main(argv=None):
             limits = _fetch_limits(client, usable=render_short)
             print(render_short(limits))
         else:
-            me = client.me()
-            user_id = me.get("id")
-            if not user_id:
-                raise SessionNotFound("Cursor session is invalid or expired; sign in to Cursor again")
+            user_id = me["id"]
             start_ms, end_ms, start_label, end_label = _resolve_window(args, client, user_id)
             meta = {"email": me.get("email", "unknown"), "start": start_label, "end": end_label}
             agg = client.aggregated_usage(user_id, start_ms, end_ms)

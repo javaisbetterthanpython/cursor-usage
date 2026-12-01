@@ -8,16 +8,8 @@ it with "Invalid Team API Key". The data the web dashboard shows comes from
 ``cursor.com/api/*`` and is gated by a WorkOS *session* cookie
 (``WorkosCursorSessionToken``), not the API key.
 
-The Cursor app/CLI stores that session JWT locally. We read it from whichever of
-these is available, in priority order (all are local-only; nothing is sent
-anywhere except cursor.com):
-
-1. ``$CURSOR_SESSION_TOKEN`` -- explicit override (raw JWT, or full ``sub::jwt``).
-2. macOS Keychain service ``cursor-access-token`` (used by ``cursor-agent``).
-3. OS keyring via the optional ``keyring`` package (Linux Secret Service /
-   Windows Credential Locker / macOS Keychain).
-4. The Cursor IDE SQLite state DB (``state.vscdb`` -> ``cursorAuth/accessToken``),
-   whose layout is identical on macOS, Linux and Windows.
+We collect sessions from local sources and try each distinct JWT in priority
+order against the dashboard identity endpoint.
 
 The dashboard cookie value is ``<workos_sub>::<jwt>``; ``sub`` is the ``sub``
 claim of the JWT, so we can derive the whole cookie from just the token.
@@ -25,25 +17,49 @@ claim of the JWT, so we can derive the whole cookie from just the token.
 
 import base64
 import json
+import math
 import os
+import re
+import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
+import time
+from contextlib import closing
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
+from urllib.parse import unquote
+
+from .api import CursorAPIError, CursorClient
 
 KEYCHAIN_SERVICE = "cursor-access-token"
 KEYCHAIN_ACCOUNT = "cursor-user"
+EXPIRY_MARGIN = 60  # seconds
+JWT_FORMAT = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+COOKIE_ID_FORMAT = re.compile(r"[A-Za-z0-9_-]+")
 
 
 class SessionNotFound(RuntimeError):
     """Raised when a usable Cursor session is missing."""
 
 
+@dataclass
+class _Candidate:
+    source: str
+    cookie: str = field(repr=False)
+    exp: Optional[float]
+    expiry_date: Optional[str]
+
+
 def _jwt_claims(token):
     """Decode a JWT payload to a dict, or ``{}`` if it can't be parsed."""
     try:
-        payload = token.split(".")[1]
+        _, payload, _ = token.split(".")
         payload += "=" * (-len(payload) % 4)  # restore base64url padding
         claims = json.loads(base64.urlsafe_b64decode(payload))
         return claims if isinstance(claims, dict) else {}
@@ -67,6 +83,33 @@ def _from_env():
     return os.environ.get("CURSOR_SESSION_TOKEN")
 
 
+def _session_file_path():
+    override = os.environ.get("CURSOR_USAGE_SESSION_FILE")
+    if override:
+        return Path(override).expanduser()
+    if sys.platform.startswith("win"):
+        base = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
+    else:
+        base = Path.home() / ".config"
+    return base / "cursor-usage" / "session"
+
+
+def _from_session_file(verbose):
+    try:
+        # Open without blocking on a FIFO and check the actual file before reading.
+        fd = os.open(_session_file_path(), os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "rb") as session:
+            mode = os.fstat(session.fileno()).st_mode
+            if not stat.S_ISREG(mode):
+                return None
+            if os.name == "posix" and mode & (stat.S_IRGRP | stat.S_IROTH):
+                _log(verbose, "session file skipped (readable by group or others)")
+                return None
+            return session.read().decode("utf-8")
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
 def _from_macos_keychain():
     if sys.platform != "darwin":
         return None
@@ -80,6 +123,25 @@ def _from_macos_keychain():
         return None
 
 
+def _from_cursor_agent_login():
+    try:
+        if sys.platform.startswith("linux"):
+            base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+        elif sys.platform.startswith("win"):
+            appdata = os.environ.get("APPDATA")
+            if not appdata:
+                return None
+            base = Path(appdata)
+        else:
+            return None
+        with (base / "cursor" / "auth.json").open(encoding="utf-8") as auth_file:
+            login = json.load(auth_file)
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+    return login.get("accessToken") if isinstance(login, dict) else None
+
+
 KEYRING_TIMEOUT = 5.0  # seconds
 
 
@@ -90,7 +152,7 @@ def _from_keyring():
         return None
     # A locked Linux Secret Service keyring blocks forever on an unlock prompt
     # nobody answers (SSH, cron, a desktop nobody is watching). Ask from a
-    # daemon thread and give up after KEYRING_TIMEOUT so the state DB is tried.
+    # daemon thread and give up after KEYRING_TIMEOUT so the other sources are tried.
     result = []
 
     def lookup():
@@ -120,33 +182,132 @@ def _state_db_candidates():
 
 def _from_state_db():
     for path in _state_db_candidates():
-        if not path.exists():
-            continue
         try:
-            con = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
-            try:
+            uri = path.absolute().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True)) as con:
                 row = con.execute(
                     "SELECT value FROM ItemTable WHERE key = ?",
                     ("cursorAuth/accessToken",),
                 ).fetchone()
-            finally:
-                con.close()
-        except Exception:
+        except (OSError, sqlite3.Error):
             continue
         if row and row[0]:
             value = row[0]
             if isinstance(value, bytes):
                 value = value.decode("utf-8", "ignore")
-            return value.strip().strip('"')
-    return None
+            if isinstance(value, str):
+                yield value.strip().strip('"')
 
 
-# Local credential stores, tried in order (env override is handled separately).
-_LOCAL_SOURCES = (
-    ("macOS keychain", _from_macos_keychain),
-    ("OS keyring", _from_keyring),
-    ("Cursor state DB", _from_state_db),
-)
+def _firefox_db_candidates():
+    home = Path.home()
+    if sys.platform == "darwin":
+        roots = (home / "Library" / "Application Support" / "Firefox" / "Profiles",)
+    elif sys.platform.startswith("win"):
+        appdata = Path(os.environ.get("APPDATA", home / "AppData" / "Roaming"))
+        roots = (appdata / "Mozilla" / "Firefox" / "Profiles",)
+    else:
+        roots = (home / ".mozilla" / "firefox",
+                 home / "snap" / "firefox" / "common" / ".mozilla" / "firefox")
+    for root in roots:
+        try:
+            yield from root.glob("*/cookies.sqlite")
+        except OSError:
+            continue
+
+
+def _firefox_cookie_rows(path):
+    # Firefox may have the DB open and recent cookies may live in the WAL.
+    # Keep the copy in a private temporary directory and close it before cleanup.
+    with tempfile.TemporaryDirectory() as directory:
+        snapshot = Path(directory) / path.name
+        shutil.copyfile(path, snapshot)
+        try:
+            shutil.copyfile(path.with_name(path.name + "-wal"),
+                            snapshot.with_name(snapshot.name + "-wal"))
+        except FileNotFoundError:
+            pass
+        with closing(sqlite3.connect(snapshot.as_uri() + "?mode=ro", uri=True)) as con:
+            return con.execute(
+                "SELECT value FROM moz_cookies WHERE name = ? AND host IN (?, ?, ?)",
+                ("WorkosCursorSessionToken", "cursor.com", ".cursor.com", "www.cursor.com"),
+            ).fetchall()
+
+
+def _from_firefox():
+    for path in _firefox_db_candidates():
+        try:
+            rows = _firefox_cookie_rows(path)
+        except (OSError, sqlite3.Error):
+            continue
+        for (value,) in rows:
+            yield value
+
+
+def _session_sources(verbose):
+    yield 0, "$CURSOR_SESSION_TOKEN", (_from_env(),)
+    yield 0, "session file", (_from_session_file(verbose),)
+    yield 1, "macOS keychain", (_from_macos_keychain(),)
+    yield 1, "cursor-agent login", (_from_cursor_agent_login(),)
+    yield 1, "OS keyring", (_from_keyring(),)
+    yield 2, "Firefox", _from_firefox()
+    yield 3, "Cursor state DB", _from_state_db()
+
+
+def _parse_candidate(source, value, cutoff):
+    if not isinstance(value, str):
+        return None, "undecodable"
+    value = unquote(value.strip())
+    if value.startswith("cursor") and ":" in value and "." not in value:
+        return None, "encrypted"
+    cid, delimiter, token = value.partition("::")
+    if not delimiter:
+        token = cid
+    claims = _jwt_claims(token) if JWT_FORMAT.fullmatch(token) else {}
+    if claims.get("type") == "api_key_token":
+        return None, "api-key token"
+    if not delimiter:
+        cid = _cookie_id(claims)
+    if not claims or not cid or not COOKIE_ID_FORMAT.fullmatch(cid):
+        return None, "undecodable"
+
+    exp = claims.get("exp")
+    expiry_date = None
+    if "exp" in claims or source == "Firefox":
+        if type(exp) not in (int, float):
+            return None, "undecodable"
+        try:
+            expiry_date = datetime.fromtimestamp(exp, timezone.utc).date().isoformat()
+        except (ValueError, OverflowError, OSError):
+            return None, "undecodable"
+        if exp <= cutoff:
+            return None, f"expired {expiry_date}"
+    return _Candidate(source, f"{cid}::{token}", exp, expiry_date), None
+
+
+def _collect_candidates(verbose=False):
+    sources = [(tier, name, tuple(values)) for tier, name, values in _session_sources(verbose)]
+    cutoff = time.time() + EXPIRY_MARGIN
+    ranked = []
+    statuses = {}
+    for tier, name, values in sources:
+        statuses[name] = set()
+        for value in values:
+            if value is None or (isinstance(value, str) and not value.strip()):
+                continue
+            candidate, reason = _parse_candidate(name, value, cutoff)
+            if candidate is None:
+                statuses[name].add(reason)
+            else:
+                ranked.append((tier, candidate))
+
+    def rank(entry):
+        tier, candidate = entry
+        exp = candidate.exp if candidate.exp is not None else -math.inf
+        return tier, -exp
+
+    ranked.sort(key=rank)
+    return [candidate for _, candidate in ranked], statuses
 
 
 def _log(verbose, name):
@@ -154,51 +315,36 @@ def _log(verbose, name):
         print("credentials: " + name, file=sys.stderr)
 
 
-def resolve_cookie_value(verbose=False):
-    """Return ``"<id>::<jwt>"`` suitable for the dashboard cookie.
+def authenticate(verbose=False):
+    """Return a dashboard client and the identity from its first accepted session."""
+    candidates, statuses = _collect_candidates(verbose)
+    rejected = set()
+    for candidate in candidates:
+        source = candidate.source
+        token = candidate.cookie.split("::", 1)[1]
+        if token not in rejected:
+            if candidate.exp is not None and candidate.exp <= time.time() + EXPIRY_MARGIN:
+                statuses[source].add(f"expired {candidate.expiry_date}")
+                continue
+            client = CursorClient(candidate.cookie)
+            try:
+                identity = client.me()
+            except CursorAPIError as exc:
+                if exc.status not in (401, 403):
+                    raise
+                reason = f"HTTP {exc.status}"
+            else:
+                if isinstance(identity, dict) and identity.get("id"):
+                    expiry = candidate.expiry_date or "unknown"
+                    _log(verbose, f"{source} (expiry: {expiry})")
+                    return client, identity
+                reason = "auth/me returned no id"
+            rejected.add(token)
+            _log(verbose, f"{source} rejected by cursor.com ({reason})")
+        statuses[source].add("rejected by cursor.com")
 
-    Only a WorkOS *session* token authenticates the dashboard; an
-    ``api_key_token`` (which ``cursor-agent`` may store in the keychain) returns
-    HTTP 204 and is skipped. Raises :class:`SessionNotFound` if none is found.
-    """
-    # 1. Try the explicit override first (raw JWT or full ``id::jwt`` cookie).
-    saw_api_key = False
-    env = _from_env()
-    if env:
-        env = env.strip().replace("%3A%3A", "::")
-        if "::" in env:
-            _log(verbose, "$CURSOR_SESSION_TOKEN")
-            return env
-        claims = _jwt_claims(env)
-        cid = _cookie_id(claims)
-        saw_api_key = claims.get("type") == "api_key_token"
-        if cid and not saw_api_key:
-            _log(verbose, "$CURSOR_SESSION_TOKEN")
-            return "%s::%s" % (cid, env)
-
-    # 2. Local stores -- require a session token; skip api_key_token.
-    tried = ["$CURSOR_SESSION_TOKEN"]
-    for name, source in _LOCAL_SOURCES:
-        tried.append(name)
-        token = source()
-        if not token:
-            continue
-        token = token.strip().replace("%3A%3A", "::")
-        if "::" in token:  # already a full "id::jwt" cookie value
-            _log(verbose, name)
-            return token
-        claims = _jwt_claims(token)
-        if claims.get("type") == "api_key_token":
-            saw_api_key = True
-            continue
-        cid = _cookie_id(claims)
-        if not cid:
-            continue
-        _log(verbose, name)
-        return "%s::%s" % (cid, token)
-
-    hint = "; api_key_token is for the Agent API" if saw_api_key else ""
-    raise SessionNotFound(
-        f"no Cursor session found (tried: {', '.join(tried)}){hint}; "
-        "sign in to the Cursor app or set CURSOR_SESSION_TOKEN"
-    )
+    lines = ["no usable Cursor session"]
+    for name, reasons in statuses.items():
+        lines.append(f"  {name}: {', '.join(sorted(reasons)) or 'not found'}")
+    lines.append("run `cursor-agent login`")
+    raise SessionNotFound("\n".join(lines))

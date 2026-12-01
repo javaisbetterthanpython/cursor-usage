@@ -36,14 +36,24 @@ Cursor authenticates the web app with a WorkOS session cookie named
 
 ## 3. Finding the session token locally
 
-The CLI checks the environment override, macOS Keychain, the optional OS
-keyring, and then the Cursor or Cursor Nightly SQLite state database. A
-keyring lookup that takes more than five seconds gives way to the state
-database.
+The CLI collects credentials from every local source. It tries overrides
+first (`CURSOR_SESSION_TOKEN` and the session file), then saved sign-ins from
+macOS Keychain, `cursor-agent login`, and the optional OS keyring. Firefox
+comes next, followed by the Cursor and Cursor Nightly state databases.
+Within each group, the latest expiry comes first. The session file defaults
+to `~/.config/cursor-usage/session` on macOS and Linux or
+`%APPDATA%/cursor-usage/session` on Windows. `CURSOR_USAGE_SESSION_FILE`
+overrides the path. On POSIX, the file must be private for reads. OS keyring
+lookup waits up to five seconds.
 
-Decode the JWT payload (middle segment, base64url) to confirm it's a session:
-`{"sub":"github|user_01…","aud":"https://cursor.com","type":"session", ...}`.
-The `sub` claim matters next.
+On Linux, `cursor-agent login` saves credentials to `$XDG_CONFIG_HOME/cursor/auth.json`
+or `~/.config/cursor/auth.json` by default. On Windows, the CLI tries
+`%APPDATA%/cursor/auth.json` when available. The lookup uses `accessToken`.
+On macOS, the Keychain lookup covers `cursor-agent login` sessions.
+
+The JWT payload is the middle segment, encoded as base64url. App sessions
+can have `type: "session"`, and Firefox dashboard cookies have `type: "web"`.
+The `sub` claim provides the cookie ID when a source supplies only the JWT.
 
 ## 4. Cracking the cookie format
 
@@ -99,9 +109,21 @@ Per-event entry (`usageEventsDisplay[]`) fields used here:
 
 ## 7. Turning the script into a package
 
-- **Token resolution** (`auth.py`): env var → macOS keychain → `keyring` →
-  Cursor state database. Derive `sub` from the JWT so the whole cookie comes
-  from the token. Accept a pre-formed `sub::jwt` (or `%3A%3A`) override too.
+`auth.py` accepts a raw JWT or a complete `sub::jwt` cookie with a literal or
+URL-encoded separator. For Firefox, it copies `cookies.sqlite` and any
+`cookies.sqlite-wal` into a private temporary directory, opens the copy in
+read-only mode, and removes it after the query. It searches `moz_cookies`
+for `WorkosCursorSessionToken` on `cursor.com`, `.cursor.com`, or
+`www.cursor.com` across profiles. Firefox can store zero in the database
+expiry column for session cookies, so the CLI uses the JWT's `exp` claim.
+
+The CLI skips Agent API tokens, encrypted or undecodable values, and JWTs
+that expire within 60 seconds. It calls `/api/auth/me` once per distinct JWT
+until a response includes an account ID. HTTP 401 and 403 responses and missing
+IDs fall through to the next candidate. The CLI reuses the successful identity
+for reports that need an account ID. If all candidates fail, it prints one
+status line per source and suggests `cursor-agent login`.
+
 - **API client** (`api.py`) uses stdlib `urllib` and sends `Origin` with POST
   requests. `all_events` paginates until it reaches `totalUsageEventsCount`,
   receives an empty page, or hits the 1,000-page cap.
@@ -113,11 +135,12 @@ Per-event entry (`usageEventsDisplay[]`) fields used here:
   are `--days`, `--month`, `--start`, and `--end`. `--by-day` and `--csv` share
   a paginated fetch with `--page-size`. `--format {plain,json,short}` selects
   summary, aggregated JSON, or a one-line cycle reading. `--json` is an alias
-  for `--format json`. Short mode and `--limits-json` use only cycle endpoints.
+  for `--format json`. Short mode and `--limits-json` fetch cycle limits after
+  the identity check.
   `--warn [N]` checks both cycle buckets at or above N% (default 70) after
   printing the requested output. Exit codes are 0 for success, 1 for a tripped
-  threshold or an API or data error, and 2 for argument errors, a missing
-  session, or an identity response with no account ID.
+  threshold or an API or data error, and 2 for argument errors or when no
+  session can be authenticated.
 
 Cycle limits come from `POST /api/dashboard/get-current-period-usage`
 (`planUsage`) or `GET /api/usage-summary` (`individualUsage.plan`).
@@ -135,8 +158,9 @@ current billing cycle, independent of the selected usage window.
 ## 8. Cross-OS notes
 
 - Keychain lookup is macOS-only. The optional `keyring` package supports
-  OS credential stores. The SQLite state database works on all three platforms
-  with the standard library.
+  OS credential stores. The SQLite state database and Firefox lookup use the
+  standard library on all three platforms. Firefox lookup includes the standard
+  profile locations and the Linux Snap location.
 - Everything else (urllib, sqlite3, base64, csv) is stdlib and OS-agnostic.
 
 ## 9. How to re-verify quickly

@@ -47,7 +47,8 @@ pip install cursor-usage
 cursor-usage
 ```
 
-Sign in to the Cursor app on this machine first.
+Run `cursor-agent login`, sign in at `cursor.com` in Firefox, or use an existing
+Cursor app session on this machine.
 
 ## 🧑‍💻 Usage
 
@@ -65,16 +66,16 @@ Sign in to the Cursor app on this machine first.
 | `cursor-usage --format {plain,json,short}` | Choose output format (default plain) |
 | `cursor-usage --json` | Print raw aggregated-usage JSON (alias for `--format json`) |
 | `cursor-usage --limits-json` | Print raw current cycle-limits JSON, overriding `--format` |
-| `cursor-usage -v`, `--verbose` | Log the credential source and optional limits failures to stderr |
+| `cursor-usage -v`, `--verbose` | Log the credential source, expiry, rejections, and optional limits failures to stderr |
 | `cursor-usage -V`, `--version` | Print the version |
 | `cursor-usage -h`, `--help` | Show help |
 
 Combine flags with a command such as `cursor-usage --by-day --csv june.csv --month 2026-06`.
 When both `--json` and `--format` appear, the last one wins. The usage start
 comes from `--start`, then `--days` (counting back from now), then `--month`,
-then the current billing month. `--end` overrides the end boundary. Short
-format and `--limits-json` use only the cycle-limits endpoints. Cycle limits
-and warnings always use the current billing cycle.
+then the current billing month. `--end` overrides the end boundary. After
+validating the session, short format and `--limits-json` fetch cycle limits.
+Cycle limits and warnings always use the current billing cycle.
 
 <details>
 <summary><b>📊 Example: <code>cursor-usage</code></b></summary>
@@ -147,8 +148,8 @@ error unless the plan reports unlimited usage. Short format rounds to whole
 percentages and displays `unlimited` for an unlimited plan.
 
 The command exits **0** on success, **1** when the threshold is reached or an
-API or data error occurs, and **2** for invalid arguments, a missing session,
-or an identity response with no account ID. A threshold match leaves the
+API or data error occurs, and **2** for invalid arguments or when no session
+can be authenticated. A threshold match leaves the
 requested output on stdout. Diagnostics go to stderr.
 
 ## 🤔 How it works
@@ -158,20 +159,35 @@ usage. The aggregated endpoint provides per-model totals. Cycle limits come
 from the current-period endpoint, with the usage-summary endpoint as a
 fallback. Per-day and CSV reports fetch the per-event log in pages.
 
-The CLI looks for a session in this order.
+The CLI collects sessions from all available sources and tries them in this
+priority order. Within each group, it tries the latest expiry first.
 
-1. `CURSOR_SESSION_TOKEN` environment override.
-2. macOS Keychain.
-3. The OS keyring, if the optional `keyring` package is installed. The CLI
-   continues after five seconds if the keyring lookup is still waiting.
-4. The Cursor or Cursor Nightly app's SQLite state database.
+1. **Overrides** from `CURSOR_SESSION_TOKEN` and the session file. Set
+   `CURSOR_USAGE_SESSION_FILE` to choose the file path. The default is
+   `~/.config/cursor-usage/session` on macOS and Linux or
+   `%APPDATA%/cursor-usage/session` on Windows. On macOS and Linux, use
+   `chmod 600` on the file. The CLI skips files readable by group or others.
+2. **Saved sign-ins** from macOS Keychain, the `cursor-agent login` file, and
+   the optional OS keyring. On Linux, the login file is
+   `$XDG_CONFIG_HOME/cursor/auth.json` or `~/.config/cursor/auth.json` by
+   default. On Windows, the CLI tries `%APPDATA%/cursor/auth.json` when
+   available. OS keyring lookup waits up to five seconds.
+3. **Firefox** dashboard cookies across profiles, including Snap on Linux.
+4. **Cursor or Cursor Nightly** sessions from the app's SQLite state database.
 
-If the CLI cannot find a session, sign in to the Cursor app or set
-`CURSOR_SESSION_TOKEN` in your shell. From the Cursor dashboard, open your
-browser's developer tools and look under Application or Storage for the
-`WorkosCursorSessionToken` cookie. The override accepts the full cookie value
-or the raw session JWT. In Bash, you can enter it without displaying it or
-adding it to shell history.
+The CLI skips Agent API tokens, encrypted or invalid credentials, and sessions
+that expire within 60 seconds. It checks each distinct candidate once against
+Cursor's identity endpoint and falls through if Cursor rejects it. With `-v`,
+the CLI reports rejections and the source and UTC expiry of the accepted
+session. If no session works, it lists each source's status and suggests
+`cursor-agent login`.
+
+For manual setup, open the Cursor dashboard in your browser and look under
+Application or Storage in developer tools for the `WorkosCursorSessionToken`
+cookie. The environment override and session file accept the cookie value
+(`id::jwt`, including its URL-encoded form) or a raw session JWT. Put just the
+value in the file. In Bash, you can set the environment override without
+displaying the value or adding it to shell history.
 
 ```bash
 read -rs CURSOR_SESSION_TOKEN
@@ -185,7 +201,8 @@ For the protocol and a recipe to rebuild the tool, see
 
 ## 🔒 Privacy & security
 
-- Reads your existing local session. Cursor handles session refresh and storage.
+- Reads your existing local session. The Firefox lookup uses a private temporary
+  copy of the cookie database and its write-ahead log, then removes the copy.
 - Sends the session cookie only to **`cursor.com`**. HTTP redirects are blocked.
 - Keeps the session out of output and errors, including with `-v`.
 - CSV exports contain your usage data. Git ignores `*.csv` in this repo.
@@ -196,7 +213,8 @@ For the protocol and a recipe to rebuild the tool, see
 - **`$ value` measures compute consumed.** With usage-based pricing off, the flat subscription covers those figures.
 - The dashboard API is **undocumented** and Cursor may change it.
 - Personal Cursor API keys authenticate the Agent API. Usage requires a Cursor web session.
-- If your session expires, sign back in to Cursor and run the command again.
+- If your session expires, sign back in at `cursor.com`. Refresh any session
+  value you supplied manually before running the command again.
 
 ## 🛠️ Install options
 

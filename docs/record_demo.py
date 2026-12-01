@@ -39,9 +39,9 @@ class DemoDateTime(datetime):
 
 data = json.load(sys.stdin)
 cli.datetime = DemoDateTime
-cli.resolve_cookie_value = lambda verbose=False: 'demo-user::demo-session'
 request.urlopen = request.OpenerDirector.open = api.CursorClient._request = no_http
-api.CursorClient.me = lambda self: {'id': 42, 'email': 'you@example.com'}
+cli.authenticate = lambda verbose=False: (api.CursorClient('demo-user::demo-session'),
+                                          {'id': 42, 'email': 'you@example.com'})
 api.CursorClient.usage = lambda self, user_id: {'startOfMonth': '2026-06-04T00:00:00Z'}
 api.CursorClient.aggregated_usage = lambda self, *args: {'aggregations': data['models']}
 api.CursorClient.current_period_usage = lambda self: data['limits']
