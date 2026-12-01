@@ -244,14 +244,21 @@ def _from_firefox():
             yield value
 
 
-def _session_sources(verbose):
-    yield 0, "$CURSOR_SESSION_TOKEN", (_from_env(),)
-    yield 0, "session file", (_from_session_file(verbose),)
-    yield 1, "macOS keychain", (_from_macos_keychain(),)
-    yield 1, "cursor-agent login", (_from_cursor_agent_login(),)
-    yield 1, "OS keyring", (_from_keyring(),)
-    yield 2, "Firefox", _from_firefox()
-    yield 3, "Cursor state DB", _from_state_db()
+def _session_sources(verbose, which="all"):
+    # The optional keyring can take KEYRING_TIMEOUT seconds to answer (macOS
+    # does, every run), so authenticate() asks it only after every fast source
+    # has failed. which: "all", "fast" (everything but the keyring) or "slow".
+    fast, slow = which in ("all", "fast"), which in ("all", "slow")
+    if fast:
+        yield 0, "$CURSOR_SESSION_TOKEN", (_from_env(),)
+        yield 0, "session file", (_from_session_file(verbose),)
+        yield 1, "macOS keychain", (_from_macos_keychain(),)
+        yield 1, "cursor-agent login", (_from_cursor_agent_login(),)
+    if slow:
+        yield 1, "OS keyring", (_from_keyring(),)
+    if fast:
+        yield 2, "Firefox", _from_firefox()
+        yield 3, "Cursor state DB", _from_state_db()
 
 
 def _parse_candidate(source, value, cutoff):
@@ -285,8 +292,8 @@ def _parse_candidate(source, value, cutoff):
     return _Candidate(source, f"{cid}::{token}", exp, expiry_date), None
 
 
-def _collect_candidates(verbose=False):
-    sources = [(tier, name, tuple(values)) for tier, name, values in _session_sources(verbose)]
+def _collect_candidates(verbose=False, which="all"):
+    sources = [(tier, name, tuple(values)) for tier, name, values in _session_sources(verbose, which)]
     cutoff = time.time() + EXPIRY_MARGIN
     ranked = []
     statuses = {}
@@ -310,6 +317,14 @@ def _collect_candidates(verbose=False):
     return [candidate for _, candidate in ranked], statuses
 
 
+def _with_slow_sources(candidates, statuses, verbose):
+    """Yield the fast candidates, then (only if none was accepted) the slow ones."""
+    yield from candidates
+    slow, slow_statuses = _collect_candidates(verbose, "slow")
+    statuses.update(slow_statuses)
+    yield from slow
+
+
 def _log(verbose, name):
     if verbose:
         print("credentials: " + name, file=sys.stderr)
@@ -317,9 +332,15 @@ def _log(verbose, name):
 
 def authenticate(verbose=False):
     """Return a dashboard client and the identity from its first accepted session."""
-    candidates, statuses = _collect_candidates(verbose)
+    candidates, fast_statuses = _collect_candidates(verbose, "fast")
+    # Keep the report in source order, with the keyring in its usual place.
+    statuses = {}
+    for name, reasons in fast_statuses.items():
+        if name == "Firefox":
+            statuses["OS keyring"] = set()
+        statuses[name] = reasons
     rejected = set()
-    for candidate in candidates:
+    for candidate in _with_slow_sources(candidates, statuses, verbose):
         source = candidate.source
         token = candidate.cookie.split("::", 1)[1]
         if token not in rejected:

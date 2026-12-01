@@ -334,3 +334,37 @@ def test_all_sources_collected_and_ordered_by_tier_then_expiry(local_only, monke
     monkeypatch.setattr(auth, "_from_state_db", lambda: (source(6),))
     assert _candidate_cookies() == [values[i] for i in (1, 0, 3, 2, 4, 5, 6)]
     assert calls == list(SOURCE_NAMES)
+
+
+def _fake_dashboard(monkeypatch, accepted):
+    class FakeClient:
+        def __init__(self, cookie):
+            self.cookie = cookie
+
+        def me(self):
+            if self.cookie in accepted:
+                return {"id": self.cookie.split("::", 1)[0]}
+            raise auth.CursorAPIError(401, "https://cursor.com/api/auth/me")
+
+    monkeypatch.setattr(auth, "CursorClient", FakeClient)
+
+
+def test_slow_keyring_is_not_asked_when_a_fast_source_works(local_only, monkeypatch):
+    cookie = _web_cookie("keychain", 5000)
+    monkeypatch.setattr(auth, "_from_macos_keychain", lambda: cookie)
+    calls = []
+    monkeypatch.setattr(auth, "_from_keyring", lambda: calls.append(1))
+    _fake_dashboard(monkeypatch, {cookie})
+    client, identity = auth.authenticate()
+    assert client.cookie == cookie and identity == {"id": "keychain"}
+    assert calls == []
+
+
+def test_slow_keyring_is_asked_after_every_fast_source_fails(local_only, monkeypatch):
+    rejected = _web_cookie("keychain", 5000)
+    accepted = _web_cookie("keyring", 4000)
+    monkeypatch.setattr(auth, "_from_macos_keychain", lambda: rejected)
+    monkeypatch.setattr(auth, "_from_keyring", lambda: accepted)
+    _fake_dashboard(monkeypatch, {accepted})
+    client, _ = auth.authenticate()
+    assert client.cookie == accepted
